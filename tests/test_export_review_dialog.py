@@ -21,11 +21,11 @@ def application():
     return QApplication.instance() or QApplication([])
 
 
-def test_preview_uses_export_order_and_exclusions(application):
-    known = VideoFile('/known.mov', 'known.mov', 1, selected_timestamp=TimestampCandidate(
+def test_preview_uses_export_order_and_exclusions(application, tmp_path):
+    known = VideoFile(str(tmp_path / 'known.mov'), 'known.mov', 1, selected_timestamp=TimestampCandidate(
         'test', '', datetime(2026, 1, 1, tzinfo=timezone.utc), 1))
-    unknown = VideoFile('/unknown.mov', 'unknown.mov', 1)
-    excluded = VideoFile('/excluded.mov', 'excluded.mov', 1)
+    unknown = VideoFile(str(tmp_path / 'unknown.mov'), 'unknown.mov', 1)
+    excluded = VideoFile(str(tmp_path / 'excluded.mov'), 'excluded.mov', 1)
     dialog = ExportReviewDialog([unknown, excluded, known], [excluded.path])
     expected = chronological_sort([unknown, known])
     assert [dialog.table.item(row, 1).text() for row in range(dialog.table.rowCount())] == [v.filename for v in expected]
@@ -81,9 +81,9 @@ def test_long_save_error_scrolls_and_ok_is_always_available(application):
     assert dialog.result() == QDialog.Accepted
 
 
-def test_placeholder_entries_are_prominent_before_save(application):
+def test_placeholder_entries_are_prominent_before_save(application, tmp_path):
     from app.core.xml_exporter import prepare_timeline
-    video = VideoFile('/bad.mov', 'bad.mov', 1)
+    video = VideoFile(str(tmp_path / 'bad.mov'), 'bad.mov', 1)
     clips, notices = prepare_timeline([video])
     dialog = ExportReviewDialog(clips, notices=notices, exporting=True)
     dialog.show()
