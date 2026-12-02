@@ -122,3 +122,89 @@ def test_unusable_alternate_rate_uses_default(nominal):
     video = clip('bad.mov', None)
     video.metadata['ffprobe.r_frame_rate'] = nominal
     assert timeline_rate(video)[0][0] == 30
+
+
+def test_multiple_audio_streams_preserve_channels_formats_and_links(tmp_path):
+    first = clip('a.mov')
+    silent = clip('b.mov', audio=False)
+    multi = clip('c.mov')
+    # Stream indices include video/data; audio channels use consecutive 1-based indices.
+    multi.metadata['ffprobe.streams'] = [
+        {'codec_type': 'video', 'index': 0},
+        {'codec_type': 'audio', 'index': 1, 'channels': 2, 'sample_rate': '48000'},
+        {'codec_type': 'data', 'index': 2},
+        {'codec_type': 'audio', 'index': 3, 'channels': 1, 'sample_rate': '44100'},
+        {'codec_type': 'audio', 'index': 4, 'channels': 2, 'sample_rate': '48000'},
+    ]
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [first, silent, multi])
+    root = ET.parse(path).getroot()
+    tracks = root.findall('./sequence/media/audio/track')
+    assert len(tracks) == 5
+    assert [len(track.findall('clipitem')) for track in tracks] == [2, 2, 1, 1, 1]
+    video_item = root.findall('./sequence/media/video/track/clipitem')[2]
+    formats = video_item.findall('file/media/audio')
+    assert [(a.findtext('channelcount'), a.findtext('samplecharacteristics/samplerate'))
+            for a in formats] == [('2', '48000'), ('1', '44100'), ('2', '48000')]
+    items = [video_item] + [track.findall('clipitem')[-1] for track in tracks]
+    for number, item in enumerate(items):
+        assert (item.findtext('start'), item.findtext('end')) == ('100', '150')
+        if number:
+            assert item.findtext('sourcetrack/trackindex') == str(number)
+        links = item.findall('link')
+        assert [link.findtext('linkclipref') for link in links] == [i.attrib['id'] for i in items]
+        for link in links:
+            track_number = int(link.findtext('trackindex'))
+            clip_number = int(link.findtext('clipindex'))
+            target_tracks = (root.findall('./sequence/media/video/track')
+                             if link.findtext('mediatype') == 'video' else tracks)
+            target = target_tracks[track_number - 1].findall('clipitem')[clip_number - 1]
+            assert target.attrib['id'] == link.findtext('linkclipref')
+
+
+@pytest.mark.parametrize('channels', [None, 0, -1, 33, 'invalid'])
+def test_invalid_secondary_audio_channels_do_not_overwrite_xml(tmp_path, channels):
+    video = clip('multi.mov')
+    video.metadata['ffprobe.streams'] += [
+        {'codec_type': 'audio', 'channels': 2},
+        {'codec_type': 'audio', 'channels': channels},
+    ]
+    path = tmp_path / 'timeline.xml'
+    path.write_text('keep')
+    with pytest.raises(ValueError, match='audio channel'):
+        write_timeline_xml(path, [video])
+    assert path.read_text() == 'keep'
+
+
+def test_secondary_audio_offset_is_still_rejected(tmp_path):
+    video = clip('offset.mov')
+    video.metadata['ffprobe.streams'] += [
+        {'codec_type': 'audio', 'channels': 2},
+        {'codec_type': 'audio', 'channels': 1, 'start_time': '1.0'},
+    ]
+    with pytest.raises(ValueError, match='nonzero stream start offset'):
+        write_timeline_xml(tmp_path / 'timeline.xml', [video])
+
+
+def test_stream_metadata_overrides_legacy_first_stream_summary(tmp_path):
+    video = clip('streams.mov', audio=False)
+    video.metadata['ffprobe.streams'] += [
+        {'codec_type': 'audio', 'channels': 1, 'sample_rate': '44100'},
+        {'codec_type': 'audio', 'channels': 1, 'sample_rate': '48000'},
+    ]
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 2
+    assert [a.findtext('samplecharacteristics/samplerate') for a in
+            root.findall('./sequence/media/video/track/clipitem/file/media/audio')] == ['44100', '48000']
+
+
+def test_total_channel_limit_applies_across_streams(tmp_path):
+    video = clip('too-many.mov')
+    video.metadata['ffprobe.streams'] += [
+        {'codec_type': 'audio', 'channels': 32},
+        {'codec_type': 'audio', 'channels': 1},
+    ]
+    with pytest.raises(ValueError, match='maximum 32'):
+        write_timeline_xml(tmp_path / 'timeline.xml', [video])

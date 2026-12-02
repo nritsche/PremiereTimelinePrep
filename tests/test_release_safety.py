@@ -105,7 +105,7 @@ def test_metadata_keeps_stream_dates_and_uses_camera_timezone(monkeypatch, tmp_p
     ({'field_order': 'tt'}, []),
     ({'sample_aspect_ratio': '4:3'}, []),
     ({'start_time': '2'}, []),
-    ({}, [{'codec_type': 'audio'}, {'codec_type': 'audio'}]),
+    ({}, [{'codec_type': 'video'}]),
 ])
 def test_unsupported_media_cannot_silently_export(stream, extra, tmp_path):
     video = VideoFile(str(tmp_path / 'clip.mov'), 'clip.mov', 1, duration_seconds=2,
