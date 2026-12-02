@@ -176,14 +176,17 @@ def test_invalid_secondary_audio_channels_do_not_overwrite_xml(tmp_path, channel
     assert path.read_text() == 'keep'
 
 
-def test_secondary_audio_offset_is_still_rejected(tmp_path):
+def test_secondary_audio_offset_exports_with_notice(tmp_path):
     video = clip('offset.mov')
     video.metadata['ffprobe.streams'] += [
         {'codec_type': 'audio', 'channels': 2},
         {'codec_type': 'audio', 'channels': 1, 'start_time': '1.0'},
     ]
-    with pytest.raises(ValueError, match='nonzero stream start offset'):
-        write_timeline_xml(tmp_path / 'timeline.xml', [video])
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert 'nonzero stream start offset' in root.findtext('./sequence/logginginfo/lognote')
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 3
 
 
 def test_stream_metadata_overrides_legacy_first_stream_summary(tmp_path):
@@ -244,4 +247,51 @@ def test_invalid_rotation_does_not_replace_existing_export(tmp_path, angle):
     path.write_text('keep')
     with pytest.raises(ValueError, match='invalid rotation metadata'):
         write_timeline_xml(path, [video])
+    assert path.read_text() == 'keep'
+
+
+@pytest.mark.parametrize('properties,extra,notice', [
+    ({'duration': '1.8', 'start_time': '0.2'}, [], 'different video and container durations'),
+    ({'sample_aspect_ratio': '4:3'}, [], 'non-square pixels'),
+    ({'field_order': 'tt'}, [], 'interlaced video'),
+    ({}, [{'codec_type': 'video'}], 'multiple video streams'),
+    ({'start_time': '-0.25'}, [], 'nonzero stream start offset'),
+])
+def test_media_variations_export_original_with_review_notices(tmp_path, properties, extra, notice):
+    from app.core.xml_exporter import timeline_export_notices
+    video = clip('phone.mp4')
+    video.selected_timestamp = TimestampCandidate('test', '', datetime(2026, 1, 1, tzinfo=timezone.utc), 1)
+    video.metadata['ffprobe.streams'][0].update(properties)
+    video.metadata['ffprobe.streams'].extend(extra)
+    before = repr(video)
+    notices = timeline_export_notices([video])
+    assert notice in '\n'.join(notices)
+    assert timeline_export_notices([video], [video.path]) == []
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video, clip('next.mov')])
+    root = ET.parse(path).getroot()
+    items = root.findall('./sequence/media/video/track/clipitem')
+    assert items[0].findtext('file/pathurl') == Path(video.path).as_uri()
+    assert items[0].findtext('out') == '50'
+    assert items[0].findtext('end') == items[1].findtext('start')
+    assert root.findtext('./sequence/duration') == '100'
+    assert root.findtext('./sequence/logginginfo/lognote') == '\n'.join(notices)
+    assert repr(video) == before
+
+
+def test_preflight_reports_all_invalid_clips_before_overwriting(tmp_path):
+    from app.core.xml_exporter import timeline_export_notices
+    first, second = clip('missing-duration.mov'), clip('missing-channels.mov')
+    first.duration_seconds = None
+    second.metadata.pop('ffprobe.audio_channels')
+    path = tmp_path / 'timeline.xml'
+    path.write_text('keep')
+    for action in (lambda: timeline_export_notices([first, second]),
+                   lambda: write_timeline_xml(path, [first, second])):
+        with pytest.raises(ValueError) as error:
+            action()
+        assert first.filename in str(error.value)
+        assert second.filename in str(error.value)
+        assert 'duration' in str(error.value)
+        assert 'audio channel' in str(error.value)
     assert path.read_text() == 'keep'

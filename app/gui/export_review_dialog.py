@@ -64,10 +64,9 @@ class ExportReviewDialog(BoundedDialog):
         self.finished.connect(lambda _: self.preview.stop())
         if notices:
             summary = QLabel(
-                "Timing notice: {} clip(s) have missing, invalid or unusual frame rates. XML needs a fixed rate, "
-                "so the app uses an approximate or fallback rate and keeps the overall recorded duration. "
-                "This does not change clip order or convert your video files. After importing, check "
-                "playback and sound sync, especially near the end of these clips.".format(len(notices)))
+                "{} export notice(s). Some clips need timing or media interpretation checks. "
+                "Read the details below, then check picture, clip boundaries and sound sync in Premiere. "
+                "Original video files are unchanged.".format(len(notices)))
             summary.setWordWrap(True)
             summary.setTextFormat(Qt.PlainText)
             layout.addWidget(summary)

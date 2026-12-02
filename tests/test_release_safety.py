@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -110,8 +111,14 @@ def test_unsupported_media_cannot_silently_export(stream, extra, tmp_path):
     video = VideoFile(str(tmp_path / 'clip.mov'), 'clip.mov', 1, duration_seconds=2,
                       width=1920, height=1080, frame_rate=25)
     video.metadata['ffprobe.streams'] = [dict(codec_type='video', **stream)] + extra
-    with pytest.raises(ValueError, match='does not yet support'):
-        write_timeline_xml(tmp_path / 'timeline.xml', [video])
+    from app.core.xml_exporter import timeline_export_notices
+    notices = timeline_export_notices([video])
+    assert notices and 'Verify' in notices[0]
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert root.findtext('./sequence/logginginfo/lognote') == '\n'.join(notices)
+    assert root.findtext('./sequence/media/video/track/clipitem/file/pathurl') == Path(video.path).as_uri()
 
 
 def test_scanner_cancellation_and_missing_directory(tmp_path):

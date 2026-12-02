@@ -98,8 +98,10 @@ def _rotation(video):
 
 def timeline_export_notices(videos, excluded_paths=()):
     clips = [v for v in videos if v.path not in set(excluded_paths)]
+    _validate_clips(clips)
     notices = timeline_rate_notices(clips)
     for video in clips:
+        notices.extend(_check_media_support(video))
         if _rotation(video):
             notices.append("{}: source contains rotation metadata. XML references the original media "
                            "without an added rotation effect; verify orientation and framing in Premiere.".format(video.filename))
@@ -135,7 +137,7 @@ def _write_rate(parent, rate):
 
 
 def _inspect_media_support(video):
-    """Reject media characteristics this exporter cannot faithfully describe."""
+    """Disclose source properties whose interpretation is delegated to Premiere."""
     if "ffprobe.streams" not in video.metadata:
         raise ValueError("{}: stream details are missing; rescan before XML export".format(video.filename))
     streams = video.metadata["ffprobe.streams"]
@@ -162,12 +164,18 @@ def _inspect_media_support(video):
         if offset not in (None, "N/A") and abs(float(offset)) > 1 / float(timeline_rate(video)[0][2]):
             issues.append("nonzero stream start offset")
     if issues:
-        raise ValueError("{}: XML export does not yet support {}. Use a normalized copy or exclude this clip.".format(video.filename, ", ".join(dict.fromkeys(issues))))
+        return ["{}: {}. XML references the original media and uses the container duration, "
+                "with source in-point zero; Premiere interprets embedded stream timing and display "
+                "properties. No normalization or sync correction is applied. Verify the selected "
+                "video stream, clip boundaries, framing, field order and audio sync after import. "
+                "If incorrect, use a normalized copy or exclude this clip.".format(
+                    video.filename, ", ".join(dict.fromkeys(issues)))]
+    return []
 
 
 def _check_media_support(video):
     try:
-        _inspect_media_support(video)
+        return _inspect_media_support(video)
     except (TypeError, AttributeError, OverflowError) as exc:
         raise ValueError("{}: invalid stream metadata; rescan before XML export".format(video.filename)) from exc
 
@@ -199,6 +207,28 @@ def _audio_layout(video):
     return layout
 
 
+def _validate_clips(clips):
+    """Report all blocking metadata problems together before opening export review."""
+    errors = []
+    for video in clips:
+        try:
+            if video.error or not video.duration_seconds or not math.isfinite(video.duration_seconds) or video.duration_seconds <= 0:
+                raise ValueError("{}: valid media duration is required; rescan with FFprobe".format(video.filename))
+            if not video.width or not video.height:
+                raise ValueError("{}: video dimensions are missing; rescan with FFprobe".format(video.filename))
+            if not Path(video.path).is_absolute():
+                raise ValueError("Media paths must be absolute")
+            _check_media_support(video)
+            timeline_rate(video)
+            _audio_layout(video)
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+            message = str(exc)
+            errors.append(message if message.startswith(video.filename + ":")
+                          else "{}: {}".format(video.filename, message))
+    if errors:
+        raise ValueError("Cannot export these clips; rescan or exclude them:\n\n" + "\n".join(errors))
+
+
 def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological footage"):
     """Write a contiguous assembly with linked video and per-channel audio.
 
@@ -213,18 +243,9 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     clips = chronological_sort([v for v in videos if v.path not in excluded])
     if not clips:
         raise ValueError("Include at least one clip before exporting")
-    rates = []
-    audio_layouts = []
-    for video in clips:
-        if video.error or not video.duration_seconds or not math.isfinite(video.duration_seconds) or video.duration_seconds <= 0:
-            raise ValueError("{}: valid media duration is required; rescan with FFprobe".format(video.filename))
-        if not video.width or not video.height:
-            raise ValueError("{}: video dimensions are missing; rescan with FFprobe".format(video.filename))
-        if not Path(video.path).is_absolute():
-            raise ValueError("Media paths must be absolute")
-        _check_media_support(video)
-        rates.append(timeline_rate(video)[0])
-        audio_layouts.append(_audio_layout(video))
+    _validate_clips(clips)
+    rates = [timeline_rate(video)[0] for video in clips]
+    audio_layouts = [_audio_layout(video) for video in clips]
     root = ET.Element("xmeml", version="5")
     sequence = ET.SubElement(root, "sequence", id="sequence-1")
     _text(sequence, "name", name)

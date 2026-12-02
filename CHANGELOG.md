@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export unusual source timing and display properties with explicit review/XML notices instead of blocking; report blocking metadata errors across all included clips before saving.
+
 - Allow rotation metadata in XML export with orientation review notices and portrait sequence dimensions for quarter-turn sources.
 
 - Preserve multiple source audio streams in XML export with linked per-channel tracks and per-stream sample rates.
