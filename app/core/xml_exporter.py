@@ -79,6 +79,33 @@ def timeline_rate_notices(videos, excluded_paths=()):
             for _, notice in [timeline_rate(video)] if notice]
 
 
+def _rotation(video):
+    streams = video.metadata.get("ffprobe.streams", [])
+    stream = next((s for s in streams if s.get("codec_type") == "video"
+                   and not s.get("disposition", {}).get("attached_pic")), {})
+    rotation = stream.get("tags", {}).get("rotate", 0)
+    for data in stream.get("side_data_list", []):
+        if "rotation" in data:
+            rotation = data["rotation"]
+    try:
+        angle = float(rotation)
+        if not math.isfinite(angle):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("{}: invalid rotation metadata; rescan before XML export".format(video.filename)) from exc
+    return angle % 360
+
+
+def timeline_export_notices(videos, excluded_paths=()):
+    clips = [v for v in videos if v.path not in set(excluded_paths)]
+    notices = timeline_rate_notices(clips)
+    for video in clips:
+        if _rotation(video):
+            notices.append("{}: source contains rotation metadata. XML references the original media "
+                           "without an added rotation effect; verify orientation and framing in Premiere.".format(video.filename))
+    return notices
+
+
 def assembly_frame_spans(clips, sequence_rate):
     """Shared preview/export timing: accumulate elapsed time before rounding."""
     elapsed = Fraction(0)
@@ -122,12 +149,7 @@ def _inspect_media_support(video):
     if len(video_streams) > 1:
         issues.append("multiple video streams")
     stream = video_streams[0] if video_streams else {}
-    rotation = stream.get("tags", {}).get("rotate", 0)
-    for data in stream.get("side_data_list", []):
-        if "rotation" in data:
-            rotation = data["rotation"]
-    if float(rotation) % 360:
-        issues.append("rotation metadata")
+    _rotation(video)
     if stream.get("sample_aspect_ratio") not in (None, "N/A", "0:1", "1:1"):
         issues.append("non-square pixels")
     if stream.get("field_order") not in (None, "unknown", "progressive"):
@@ -212,7 +234,10 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     video_media = ET.SubElement(media, "video")
     sample = ET.SubElement(ET.SubElement(video_media, "format"), "samplecharacteristics")
     _write_rate(sample, sequence_rate)
-    for key, value in (("width", clips[0].width), ("height", clips[0].height),
+    width, height = clips[0].width, clips[0].height
+    if _rotation(clips[0]) in (90, 270):
+        width, height = height, width
+    for key, value in (("width", width), ("height", height),
                        ("anamorphic", "FALSE"), ("pixelaspectratio", "square"), ("fielddominance", "none")):
         _text(sample, key, value)
     video_track = ET.SubElement(video_media, "track")
@@ -262,7 +287,7 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
                 _text(link, "trackindex", max(1, linked_channel))
                 _text(link, "clipindex", index if linked_channel == 0 else audio_clip_counts[linked_channel - 1])
     _text(sequence, "duration", end)
-    notices = timeline_rate_notices(clips)
+    notices = timeline_export_notices(clips)
     if notices:
         _text(ET.SubElement(sequence, "logginginfo"), "lognote", "\n".join(notices))
     ET.indent(root)

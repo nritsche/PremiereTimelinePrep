@@ -101,7 +101,6 @@ def test_metadata_keeps_stream_dates_and_uses_camera_timezone(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize('stream,extra', [
-    ({'tags': {'rotate': '90'}}, []),
     ({'field_order': 'tt'}, []),
     ({'sample_aspect_ratio': '4:3'}, []),
     ({'start_time': '2'}, []),

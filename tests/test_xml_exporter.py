@@ -208,3 +208,40 @@ def test_total_channel_limit_applies_across_streams(tmp_path):
     ]
     with pytest.raises(ValueError, match='maximum 32'):
         write_timeline_xml(tmp_path / 'timeline.xml', [video])
+
+
+@pytest.mark.parametrize('angle', [90, -90, 180, 270, 360])
+@pytest.mark.parametrize('side_data', [False, True])
+def test_rotation_preserves_source_and_uses_display_sequence_dimensions(tmp_path, angle, side_data):
+    video = clip('phone.mov')
+    stream = video.metadata['ffprobe.streams'][0]
+    stream['tags'] = {'rotate': str(angle)}
+    if side_data:
+        stream['tags']['rotate'] = '0'
+        stream['side_data_list'] = [{'rotation': angle}]
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    sequence = root.find('./sequence/media/video/format/samplecharacteristics')
+    assert (sequence.findtext('width'), sequence.findtext('height')) == (
+        ('1080', '1920') if angle % 180 else ('1920', '1080'))
+    item = root.find('./sequence/media/video/track/clipitem')
+    assert item.findtext('file/pathurl') == Path(video.path).as_uri()
+    assert item.findtext('file/media/video/samplecharacteristics/width') == '1920'
+    assert item.find('filter') is None
+    assert video.width == 1920 and video.height == 1080
+    notice = root.findtext('./sequence/logginginfo/lognote')
+    assert bool(notice) == bool(angle % 360)
+    if notice:
+        assert 'verify orientation' in notice
+
+
+@pytest.mark.parametrize('angle', ['invalid', 'nan', 'inf', None])
+def test_invalid_rotation_does_not_replace_existing_export(tmp_path, angle):
+    video = clip('bad.mov')
+    video.metadata['ffprobe.streams'][0]['tags'] = {'rotate': angle}
+    path = tmp_path / 'timeline.xml'
+    path.write_text('keep')
+    with pytest.raises(ValueError, match='invalid rotation metadata'):
+        write_timeline_xml(path, [video])
+    assert path.read_text() == 'keep'
