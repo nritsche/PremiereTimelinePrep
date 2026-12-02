@@ -41,14 +41,15 @@ def test_unsaved_close_cancel_preserves_review(window, monkeypatch):
     assert window.dirty
 
 
-def test_undated_clip_can_be_edited_and_inclusion_marks_dirty(window):
-    window._scan_completed([VideoFile('/missing.mov', 'missing.mov', 1)])
+def test_undated_clip_can_be_edited_and_inclusion_marks_dirty(window, tmp_path):
+    video = VideoFile(str(tmp_path / 'missing.mov'), 'missing.mov', 1)
+    window._scan_completed([video])
     assert window.edit_timestamp_button.isEnabled()
     window._set_dirty(False)
     from PySide6.QtCore import Qt
     window.table.item(0, 0).setCheckState(Qt.Unchecked)
     assert window.dirty
-    assert '/missing.mov' in window.excluded_paths
+    assert video.path in window.excluded_paths
 
 
 def test_cancelled_save_prevents_discard(window, monkeypatch):
@@ -84,11 +85,11 @@ def test_folder_actions_keep_their_labels_visible(window):
     assert window.folder_panel.geometry().bottom() < window.folder_toggle.geometry().top()
 
 
-def test_search_is_visible_in_both_reviews_and_filters_without_changing_inclusion(window):
+def test_search_is_visible_in_both_reviews_and_filters_without_changing_inclusion(window, tmp_path):
     from PySide6.QtCore import Qt
-    videos = [VideoFile('/alpha.mov', 'Alpha.mov', 1, duration_seconds=2, width=160, height=120,
+    videos = [VideoFile(str(tmp_path / 'alpha.mov'), 'Alpha.mov', 1, duration_seconds=2, width=160, height=120,
                         frame_rate=25, camera='Camera A', metadata={'ffprobe.streams': [{'codec_type': 'video'}]}),
-              VideoFile('/beta.mov', 'beta.mov', 1, duration_seconds=2, width=160, height=120,
+              VideoFile(str(tmp_path / 'beta.mov'), 'beta.mov', 1, duration_seconds=2, width=160, height=120,
                         frame_rate=25, camera='Camera B', metadata={'ffprobe.streams': [{'codec_type': 'video'}]})]
     window._scan_completed(videos)
     window.show()
@@ -96,7 +97,7 @@ def test_search_is_visible_in_both_reviews_and_filters_without_changing_inclusio
     window.search_field.setText('  ALPHA  ')
     assert window.search_field.isVisible()
     assert window.timeline_preview.cards.count() == 1
-    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == '/alpha.mov'
+    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == videos[0].path
     assert len(window.timeline_preview.clips) == 2
     assert not window.excluded_paths
     window.review_tabs.setCurrentIndex(1)
@@ -108,7 +109,7 @@ def test_search_is_visible_in_both_reviews_and_filters_without_changing_inclusio
     window.search_field.setText('camera b')
     window.review_tabs.setCurrentIndex(0)
     assert window.timeline_preview.cards.count() == 1
-    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == '/beta.mov'
+    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == videos[1].path
     window.search_field.clear()
     assert window.timeline_preview.cards.count() == 2
     assert all(not window.table.isRowHidden(row) for row in range(window.table.rowCount()))

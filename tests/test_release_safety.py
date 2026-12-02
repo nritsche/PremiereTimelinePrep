@@ -39,7 +39,7 @@ def test_malformed_dates_are_retained_without_raising(value):
 ])
 def test_invalid_session_rejected_before_gui(field, value, tmp_path):
     path = tmp_path / 'session.json'
-    write_session_report(path, [VideoFile('/missing.mov', 'missing.mov', 1)])
+    write_session_report(path, [VideoFile(str(tmp_path / 'missing.mov'), 'missing.mov', 1)])
     data = json.loads(path.read_text(encoding='utf-8'))
     data['videos'][0][field] = value
     path.write_text(json.dumps(data), encoding='utf-8')
@@ -68,7 +68,7 @@ def test_export_cannot_overwrite_source_or_hardlink(kind, tmp_path):
 def test_csv_neutralizes_formulas(tmp_path):
     import csv
     path = tmp_path / 'report.csv'
-    write_session_report(path, [VideoFile('/a.mov', '=1+1', 1, camera='@SUM(1,2)')])
+    write_session_report(path, [VideoFile(str(tmp_path / 'a.mov'), '=1+1', 1, camera='@SUM(1,2)')])
     with path.open(encoding='utf-8', newline='') as stream:
         row = next(csv.DictReader(stream))
     assert row['filename'] == "'=1+1"
@@ -147,6 +147,6 @@ def test_attached_picture_is_not_selected_as_primary_video(monkeypatch, tmp_path
 
 def test_unknown_timezone_metadata_rejected(tmp_path):
     path = tmp_path / 'session.json'
-    write_session_report(path, [VideoFile('/a.mov', 'a.mov', 1, metadata={'assumed_timezone': []})])
+    write_session_report(path, [VideoFile(str(tmp_path / 'a.mov'), 'a.mov', 1, metadata={'assumed_timezone': []})])
     with pytest.raises(ValueError, match='timezone'):
         read_session_report(path)

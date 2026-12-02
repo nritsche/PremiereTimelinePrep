@@ -18,8 +18,8 @@ from app.models.video_file import VideoFile
                          {'codec_type': 'video', 'duration': '2'}]}, 2, 'stream duration'),
 ])
 @pytest.mark.parametrize('invalid', [None, 0, -1, float('nan'), float('inf'), 'N/A'])
-def test_duration_recovery_uses_evidence_without_changing_original(metadata, expected, evidence, invalid):
-    video = VideoFile('/clip.mp4', 'clip.mp4', 1, duration_seconds=invalid, metadata=metadata)
+def test_duration_recovery_uses_evidence_without_changing_original(metadata, expected, evidence, invalid, tmp_path):
+    video = VideoFile(str(tmp_path / 'clip.mp4'), 'clip.mp4', 1, duration_seconds=invalid, metadata=metadata)
     before = repr(video)
     actual, source = recover_duration(video)
     assert actual == expected and evidence in source
@@ -27,8 +27,8 @@ def test_duration_recovery_uses_evidence_without_changing_original(metadata, exp
 
 
 @pytest.mark.parametrize('invalid', ['N/A', 'nan', 'inf', '-2', '00:99:00', 'garbage'])
-def test_unknown_duration_is_not_replaced_with_an_invented_length(invalid):
-    video = VideoFile('/clip.mp4', 'clip.mp4', 1, metadata={
+def test_unknown_duration_is_not_replaced_with_an_invented_length(invalid, tmp_path):
+    video = VideoFile(str(tmp_path / 'clip.mp4'), 'clip.mp4', 1, metadata={
         'ffprobe.streams': [{'codec_type': 'video', 'duration': invalid,
                              'duration_ts': invalid, 'time_base': '0/0',
                              'nb_frames': '12', 'avg_frame_rate': '0/0'}]})
