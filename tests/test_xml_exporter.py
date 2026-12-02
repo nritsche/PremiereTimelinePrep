@@ -38,23 +38,32 @@ def test_linked_assembly_paths_order_exclusion_and_mixed_rates(tmp_path):
     assert root.findtext('./sequence/duration') == '75'
 
 
-def test_missing_metadata_does_not_overwrite_existing_xml(tmp_path):
+def test_missing_duration_is_kept_with_temporary_length_and_explicit_exclusion_is_respected(tmp_path):
     path = tmp_path / 'timeline.xml'
-    path.write_text('keep', encoding='utf-8')
-    bad = clip('bad.mov')
-    bad.duration_seconds = None
-    with pytest.raises(ValueError, match='duration'):
-        write_timeline_xml(path, [bad])
-    assert path.read_text(encoding='utf-8') == 'keep'
+    video = clip('unknown.mov')
+    video.duration_seconds = None
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    item = root.find('./sequence/media/video/track/clipitem')
+    assert item.findtext('name') == '[CHECK METADATA] unknown.mov'
+    assert item.findtext('file/pathurl') == Path(video.path).as_uri()
+    assert item.findtext('out') == '125'
+    assert 'temporary 5-second' in item.findtext('logginginfo/lognote')
+    previous = path.read_bytes()
     with pytest.raises(ValueError, match='Include'):
-        write_timeline_xml(path, [bad], excluded_paths=[bad.path])
+        write_timeline_xml(path, [video], excluded_paths=[video.path])
+    assert path.read_bytes() == previous
 
 
-def test_audio_requires_channel_metadata(tmp_path):
+def test_unknown_audio_channels_keep_source_with_stereo_placeholder(tmp_path):
     video = clip('old-session.mov')
     video.metadata = {}
-    with pytest.raises(ValueError, match='rescan'):
-        write_timeline_xml(tmp_path / 'timeline.xml', [video])
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 2
+    assert 'temporary stereo' in root.findtext('./sequence/logginginfo/lognote')
+    assert root.findtext('./sequence/media/video/track/clipitem/file/pathurl') == Path(video.path).as_uri()
 
 
 def test_video_only_and_fractional_timing(tmp_path):
@@ -162,18 +171,22 @@ def test_multiple_audio_streams_preserve_channels_formats_and_links(tmp_path):
             assert target.attrib['id'] == link.findtext('linkclipref')
 
 
-@pytest.mark.parametrize('channels', [None, 0, -1, 33, 'invalid'])
-def test_invalid_secondary_audio_channels_do_not_overwrite_xml(tmp_path, channels):
+@pytest.mark.parametrize('channels', [None, 0, -1, 257, 'invalid'])
+def test_invalid_secondary_audio_channels_keep_clip_and_known_streams(tmp_path, channels):
     video = clip('multi.mov')
     video.metadata['ffprobe.streams'] += [
-        {'codec_type': 'audio', 'channels': 2},
+        {'codec_type': 'audio', 'channels': 2, 'sample_rate': '44100'},
         {'codec_type': 'audio', 'channels': channels},
     ]
+    before = repr(video)
     path = tmp_path / 'timeline.xml'
-    path.write_text('keep')
-    with pytest.raises(ValueError, match='audio channel'):
-        write_timeline_xml(path, [video])
-    assert path.read_text() == 'keep'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 4
+    assert root.findtext('./sequence/media/video/track/clipitem/name') == '[CHECK METADATA] multi.mov'
+    assert root.findtext('./sequence/media/video/track/clipitem/file/media/audio/samplecharacteristics/samplerate') == '44100'
+    assert 'temporary stereo' in root.findtext('./sequence/logginginfo/lognote')
+    assert repr(video) == before
 
 
 def test_secondary_audio_offset_exports_with_notice(tmp_path):
@@ -203,14 +216,17 @@ def test_stream_metadata_overrides_legacy_first_stream_summary(tmp_path):
             root.findall('./sequence/media/video/track/clipitem/file/media/audio')] == ['44100', '48000']
 
 
-def test_total_channel_limit_applies_across_streams(tmp_path):
-    video = clip('too-many.mov')
+def test_audio_above_old_32_channel_limit_is_preserved(tmp_path):
+    video = clip('many-channels.mov')
     video.metadata['ffprobe.streams'] += [
         {'codec_type': 'audio', 'channels': 32},
         {'codec_type': 'audio', 'channels': 1},
     ]
-    with pytest.raises(ValueError, match='maximum 32'):
-        write_timeline_xml(tmp_path / 'timeline.xml', [video])
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 33
+    assert root.findtext('./sequence/media/video/track/clipitem/name') == 'many-channels.mov'
 
 
 @pytest.mark.parametrize('angle', [90, -90, 180, 270, 360])
@@ -281,20 +297,20 @@ def test_media_variations_export_original_with_review_notices(tmp_path, properti
     assert repr(video) == before
 
 
-def test_preflight_reports_all_invalid_clips_before_overwriting(tmp_path):
+def test_all_uncertain_clips_are_retained_and_listed_for_review(tmp_path):
     from app.core.xml_exporter import timeline_export_notices
     first, second = clip('missing-duration.mov'), clip('missing-channels.mov')
     first.duration_seconds = None
     second.metadata.pop('ffprobe.audio_channels')
     path = tmp_path / 'timeline.xml'
-    path.write_text('keep')
     notices = '\n'.join(timeline_export_notices([first, second]))
     assert first.filename in notices and second.filename in notices
-    assert notices.count('OMITTED from XML') == 2
-    with pytest.raises(ValueError) as error:
-        write_timeline_xml(path, [first, second])
-    assert first.filename in str(error.value) and second.filename in str(error.value)
-    assert path.read_text() == 'keep'
+    assert notices.count('CHECK METADATA:') == 2
+    assert 'OMITTED' not in notices
+    write_timeline_xml(path, [first, second])
+    items = ET.parse(path).findall('./sequence/media/video/track/clipitem')
+    assert len(items) == 2
+    assert {i.findtext('file/pathurl') for i in items} == {Path(v.path).as_uri() for v in [first, second]}
 
 
 @pytest.mark.parametrize('broken', [
@@ -309,20 +325,22 @@ def test_preflight_reports_all_invalid_clips_before_overwriting(tmp_path):
     {'metadata': {}},
     {'metadata': {'ffprobe.streams': 'broken'}},
 ])
-def test_unrecoverable_clips_do_not_block_usable_footage(tmp_path, broken):
+def test_every_clip_is_kept_despite_missing_or_invalid_metadata(tmp_path, broken):
     from app.core.xml_exporter import prepare_timeline
     good, bad = clip('good.mov'), clip('broken.mov')
     for key, value in broken.items():
         setattr(bad, key, value)
     before = repr(bad)
     clips, notices = prepare_timeline([bad, good])
-    assert [v.path for v in clips] == [good.path]
-    assert 'broken.mov: OMITTED from XML' in '\n'.join(notices)
+    assert {v.path for v in clips} == {bad.path, good.path}
+    assert 'broken.mov: CHECK METADATA:' in '\n'.join(notices)
     path = tmp_path / 'timeline.xml'
     write_timeline_xml(path, [bad, good])
     root = ET.parse(path).getroot()
-    assert [item.findtext('name') for item in root.findall('./sequence/media/video/track/clipitem')] == ['good.mov']
-    assert root.findtext('./sequence/duration') == '50'
+    items = root.findall('./sequence/media/video/track/clipitem')
+    assert [item.findtext('name') for item in items] == ['[CHECK METADATA] broken.mov', 'good.mov']
+    assert {item.findtext('file/pathurl') for item in items} == {Path(v.path).as_uri() for v in [bad, good]}
+    assert items[0].findtext('end') == items[1].findtext('start')
     assert '\n'.join(notices) == root.findtext('./sequence/logginginfo/lognote')
     assert repr(bad) == before
 
@@ -355,3 +373,55 @@ def test_recovered_durations_dimensions_and_legacy_streams_export_without_mutati
     assert root.findtext('./sequence/media/video/format/samplecharacteristics/width') == '1920'
     assert 'recovered duration' in root.findtext('./sequence/logginginfo/lognote')
     assert repr(video) == before
+
+
+def test_all_unknown_sources_remain_in_xml_with_original_paths_and_linked_audio(tmp_path):
+    videos = [VideoFile(str(tmp_path / name), name, 1, error='scan unavailable')
+              for name in ['café & one.mp4', 'second.mp4', 'third.mp4']]
+    before = repr(videos)
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, videos)
+    root = ET.parse(path).getroot()
+    items = root.findall('./sequence/media/video/track/clipitem')
+    assert len(items) == len(videos)
+    assert {i.findtext('file/pathurl') for i in items} == {Path(v.path).as_uri() for v in videos}
+    assert all(i.findtext('name').startswith('[CHECK METADATA] ') for i in items)
+    assert root.findtext('./sequence/duration') == '450'
+    assert len(root.findall('./sequence/media/audio/track/clipitem')) == 6
+    ids = {i.attrib['id'] for i in root.findall('.//clipitem')}
+    assert all(link.text in ids for link in root.findall('.//linkclipref'))
+    assert repr(videos) == before
+    # The user's explicit exclusion is still honored, without auto-excluding others.
+    write_timeline_xml(path, videos, excluded_paths=[videos[1].path])
+    items = ET.parse(path).findall('./sequence/media/video/track/clipitem')
+    assert {i.findtext('file/pathurl') for i in items} == {Path(v.path).as_uri() for v in [videos[0], videos[2]]}
+
+
+@pytest.mark.parametrize('metadata', [None, [], {'ffprobe.streams': [None]},
+    {'ffprobe.streams': [{'codec_type': 'video', 'disposition': 'bad'}]},
+    {'ffprobe.streams': [{'codec_type': 'video', 'tags': 'bad'}]},
+    {'ffprobe.streams': [{'codec_type': 'video', 'side_data_list': [None]}]},
+    {'ffprobe.streams': [{'codec_type': 'video'}, {'codec_type': 'audio', 'channels': 1.5}]},
+])
+def test_malformed_metadata_never_drops_a_source(tmp_path, metadata):
+    video = clip('malformed.mov')
+    video.metadata = metadata
+    path = tmp_path / 'timeline.xml'
+    before = repr(video)
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert root.findtext('./sequence/media/video/track/clipitem/file/pathurl') == Path(video.path).as_uri()
+    assert root.findtext('./sequence/duration') == '50'  # Known duration is retained.
+    assert repr(video) == before
+
+
+def test_preparing_placeholders_again_keeps_same_timing_and_notices(tmp_path):
+    from app.core.xml_exporter import prepare_timeline
+    from app.core.media_recovery import PLACEHOLDER_NOTICE
+    videos = [VideoFile(str(tmp_path / 'unknown.mp4'), 'unknown.mp4', 1)]
+    first, first_notices = prepare_timeline(videos)
+    second, second_notices = prepare_timeline(first)
+    assert first_notices == second_notices
+    assert first[0].duration_seconds == second[0].duration_seconds == 5
+    assert first[0].metadata[PLACEHOLDER_NOTICE] == second[0].metadata[PLACEHOLDER_NOTICE]
+    assert videos[0].duration_seconds is None

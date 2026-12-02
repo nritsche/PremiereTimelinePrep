@@ -108,7 +108,7 @@ def test_asynchronous_frame_decode_and_cache_invalidation(preview, tmp_path):
     assert not service.queue
 
 
-def test_recovered_and_omitted_clips_match_export_timing(preview, tmp_path):
+def test_recovered_and_placeholder_clips_match_export_timing(preview, tmp_path):
     recovered = clip(tmp_path, 'recovered.mov', None)
     recovered.metadata['ffprobe.streams'][0]['duration'] = '2.5'
     unusable = clip(tmp_path, 'unusable.mov', None)
@@ -117,15 +117,17 @@ def test_recovered_and_omitted_clips_match_export_timing(preview, tmp_path):
     path = tmp_path / 'timeline.xml'
     write_timeline_xml(path, [recovered, unusable, good])
     items = ET.parse(path).findall('./sequence/media/video/track/clipitem')
-    assert [v.filename for v in preview.clips] == [i.findtext('name') for i in items]
+    assert [Path(v.path).as_uri() for v in preview.clips] == [i.findtext('file/pathurl') for i in items]
     assert [(round(start * (24000/1001)), round(end * (24000/1001))) for start, end in preview.spans] == [
         (int(item.findtext('start')), int(item.findtext('end'))) for item in items]
-    assert '1 clips omitted' in preview.summary.text()
+    assert len(preview.clips) == 3
+    assert '1 metadata placeholders' in preview.summary.text()
     preview.mode.setCurrentIndex(1)
-    assert 'Omitted' in preview.items[unusable.path].text()
+    assert 'CHECK METADATA' in preview.items[unusable.path].text()
     preview.set_search_query(' UNUSABLE ')
     assert preview.cards.count() == 1
-    assert 'Omitted from XML' in preview.description.text()
+    assert 'CHECK METADATA' in preview.description.text()
+    assert 'temporary 5-second' in preview.description.text()
     assert recovered.duration_seconds is None
 
 
