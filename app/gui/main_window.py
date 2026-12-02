@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDateTimeEdit,
                                QTableWidget, QTableWidgetItem, QPlainTextEdit,
                                QVBoxLayout, QWidget, QTabWidget, QScrollArea, QLayout)
 
-from app.core.xml_exporter import timeline_export_notices, write_timeline_xml
+from app.core.xml_exporter import prepare_timeline, write_timeline_xml
+from app.core.media_recovery import positive_number, recover_duration
 from app.core.scanner import DEFAULT_EXTENSIONS
 from app.core.session_report import read_session_report, write_session_report
 from app.core.timestamp_corrector import apply_offset, override_timestamp, set_reference_time
@@ -123,17 +124,21 @@ class MainWindow(QMainWindow):
         self.folder_toggle = QPushButton('Hide folder options')
         self.folder_toggle.clicked.connect(self._toggle_folder_options)
         review_row.addWidget(self.folder_toggle)
+        review_filters = QHBoxLayout()
         self.metadata_filter_label = QLabel("Camera:")
-        review_row.addWidget(self.metadata_filter_label)
+        review_filters.addWidget(self.metadata_filter_label)
         self.camera_filter = QComboBox()
         self.camera_filter.addItem("All sources")
         self.camera_filter.setMinimumWidth(150)
-        review_row.addWidget(self.camera_filter)
+        review_filters.addWidget(self.camera_filter)
         self.search_field = QLineEdit()
         self.search_field.setPlaceholderText("Search filenames or camera sources")
-        self.search_field.setMaximumWidth(320)
-        review_row.addWidget(self.search_field)
+        self.search_field.setMinimumWidth(200)
+        self.search_field.setClearButtonEnabled(True)
+        self.search_field.setAccessibleName("Search scanned footage")
+        review_filters.addWidget(self.search_field, 1)
         root.addLayout(review_row)
+        root.addLayout(review_filters)
 
         self.setup_notice = QLabel()
         self.setup_notice.setWordWrap(True)
@@ -187,7 +192,7 @@ class MainWindow(QMainWindow):
         self.review_tabs.addTab(self.timeline_preview, 'Visual timeline')
         self.review_tabs.addTab(review_splitter, 'Metadata & clock corrections')
         def show_metadata_filters(index):
-            for widget in (self.metadata_filter_label, self.camera_filter, self.search_field):
+            for widget in (self.metadata_filter_label, self.camera_filter):
                 widget.setVisible(index == 1)
         self.review_tabs.currentChanged.connect(show_metadata_filters)
         show_metadata_filters(0)
@@ -477,7 +482,7 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 0, include)
             timestamp = video.selected_timestamp
             capture = timestamp.normalized.isoformat(timespec="seconds").replace("+00:00", "Z") if timestamp and timestamp.normalized else "Unknown"
-            duration = self._duration(video.duration_seconds)
+            duration = self._duration(recover_duration(video)[0])
             resolution = "{} × {}".format(video.width, video.height) if video.width and video.height else "—"
             values = [video.filename, video.camera or "Unknown", capture, duration, resolution,
                       timestamp.source if timestamp else "—",
@@ -543,15 +548,18 @@ class MainWindow(QMainWindow):
             len(videos), " · {} media files unavailable at saved paths".format(missing) if missing else ""))
 
     def _review_export_order(self):
-        ExportReviewDialog(self.videos, self.excluded_paths, parent=self).exec()
+        clips, notices = prepare_timeline(self.videos, self.excluded_paths)
+        ExportReviewDialog(clips, notices=notices, parent=self).exec()
 
     def _export_xml(self):
         try:
-            notices = timeline_export_notices(self.videos, self.excluded_paths)
+            clips, notices = prepare_timeline(self.videos, self.excluded_paths)
+            if not clips:
+                raise ValueError("No clips have usable media metadata.\n\n" + "\n\n".join(notices))
         except (ValueError, TypeError) as exc:
             show_warning(self, "Timeline could not be saved for Premiere", str(exc))
             return
-        dialog = ExportReviewDialog(self.videos, self.excluded_paths, notices,
+        dialog = ExportReviewDialog(clips, notices=notices,
                                     exporting=True, parent=self)
         if dialog.exec() != QDialog.Accepted:
             return
@@ -747,15 +755,17 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _duration(seconds):
+        seconds = positive_number(seconds)
         if seconds is None:
             return "—"
-        total = max(0, int(seconds))
+        total = int(seconds)
         hours, rem = divmod(total, 3600)
         minutes, seconds = divmod(rem, 60)
         return "{:02}:{:02}:{:02}".format(hours, minutes, seconds)
 
     def _filter_rows(self, _query=None):
         query = self.search_field.text().casefold().strip()
+        self.timeline_preview.set_search_query(query)
         camera = self.camera_filter.currentText()
         for row in range(self.table.rowCount()):
             matches_search = not query or any(query in (self.table.item(row, column).text().casefold()

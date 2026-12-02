@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 from app.core.timestamp_resolver import resolve_timestamp
 from app.core.source_grouping import camera_identity
 from app.models.video_file import VideoFile
+from app.core.media_recovery import recover_duration
 
 
 EXIF_FIELDS = ["DateTimeOriginal", "SubSecDateTimeOriginal", "CreateDate", "MediaCreateDate",
@@ -157,6 +158,11 @@ def extract_video(path: str, ffprobe: Optional[str] = None, exiftool: Optional[s
         clean = key.split(":")[-1]
         if clean in EXIF_FIELDS or clean in ("CreationTime", "DateTimeOriginal"):
             timestamp_values[key if ":" in key else clean] = value
+    duration, duration_evidence = recover_duration(video)
+    video.duration_seconds = duration
+    if duration_evidence:
+        video.metadata['duration_recovery_source'] = duration_evidence
+        video.warnings.append("Recovered duration from {}; verify clip boundaries.".format(duration_evidence))
     video.camera = camera_identity(exif_data, format_tags)
     if video.camera:
         video.metadata['source_group_basis'] = 'Embedded camera metadata'

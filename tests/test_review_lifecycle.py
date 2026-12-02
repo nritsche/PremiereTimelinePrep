@@ -82,3 +82,36 @@ def test_folder_actions_keep_their_labels_visible(window):
     assert window.add_folder_button.geometry().bottom() < window.remove_folder_button.geometry().top()
     assert window.remove_folder_button.geometry().bottom() < window.scan_button.geometry().top()
     assert window.folder_panel.geometry().bottom() < window.folder_toggle.geometry().top()
+
+
+def test_search_is_visible_in_both_reviews_and_filters_without_changing_inclusion(window):
+    from PySide6.QtCore import Qt
+    videos = [VideoFile('/alpha.mov', 'Alpha.mov', 1, duration_seconds=2, width=160, height=120,
+                        frame_rate=25, camera='Camera A', metadata={'ffprobe.streams': [{'codec_type': 'video'}]}),
+              VideoFile('/beta.mov', 'beta.mov', 1, duration_seconds=2, width=160, height=120,
+                        frame_rate=25, camera='Camera B', metadata={'ffprobe.streams': [{'codec_type': 'video'}]})]
+    window._scan_completed(videos)
+    window.show()
+    QApplication.instance().processEvents()
+    window.search_field.setText('  ALPHA  ')
+    assert window.search_field.isVisible()
+    assert window.timeline_preview.cards.count() == 1
+    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == '/alpha.mov'
+    assert len(window.timeline_preview.clips) == 2
+    assert not window.excluded_paths
+    window.review_tabs.setCurrentIndex(1)
+    QApplication.instance().processEvents()
+    assert window.search_field.isVisible()
+    visible = [window.table.item(row, 1).text() for row in range(window.table.rowCount())
+               if not window.table.isRowHidden(row)]
+    assert visible == ['Alpha.mov']
+    window.search_field.setText('camera b')
+    window.review_tabs.setCurrentIndex(0)
+    assert window.timeline_preview.cards.count() == 1
+    assert window.timeline_preview.cards.item(0).data(Qt.UserRole) == '/beta.mov'
+    window.search_field.clear()
+    assert window.timeline_preview.cards.count() == 2
+    assert all(not window.table.isRowHidden(row) for row in range(window.table.rowCount()))
+    window.search_field.setText('no match')
+    assert window.timeline_preview.cards.count() == 0
+    assert len(window.timeline_preview.clips) == 2

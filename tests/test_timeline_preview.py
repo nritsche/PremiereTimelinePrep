@@ -106,3 +106,41 @@ def test_asynchronous_frame_decode_and_cache_invalidation(preview, tmp_path):
     assert len(service.queue) == 1
     service.stop()
     assert not service.queue
+
+
+def test_recovered_and_omitted_clips_match_export_timing(preview, tmp_path):
+    recovered = clip(tmp_path, 'recovered.mov', None)
+    recovered.metadata['ffprobe.streams'][0]['duration'] = '2.5'
+    unusable = clip(tmp_path, 'unusable.mov', None)
+    good = clip(tmp_path, 'good.mov')
+    preview.set_clips([recovered, unusable, good])
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [recovered, unusable, good])
+    items = ET.parse(path).findall('./sequence/media/video/track/clipitem')
+    assert [v.filename for v in preview.clips] == [i.findtext('name') for i in items]
+    assert [(round(start * (24000/1001)), round(end * (24000/1001))) for start, end in preview.spans] == [
+        (int(item.findtext('start')), int(item.findtext('end'))) for item in items]
+    assert '1 clips omitted' in preview.summary.text()
+    preview.mode.setCurrentIndex(1)
+    assert 'Omitted' in preview.items[unusable.path].text()
+    preview.set_search_query(' UNUSABLE ')
+    assert preview.cards.count() == 1
+    assert 'Omitted from XML' in preview.description.text()
+    assert recovered.duration_seconds is None
+
+
+def test_search_composes_with_source_filters_and_preserves_assembly(preview, tmp_path):
+    videos = [clip(tmp_path, 'Alpha.mov'), clip(tmp_path, 'beta.mov'), clip(tmp_path, 'gamma.mov')]
+    videos[1].camera = 'Camera B'
+    preview.set_clips(videos, [videos[2].path])
+    spans = list(preview.spans)
+    preview.mode.setCurrentIndex(1)
+    preview.set_search_query('CAMERA A')
+    assert preview.cards.count() == 2
+    preview.sources.setCurrentText('Camera B')
+    assert preview.cards.count() == 0
+    preview.set_search_query('beTA')
+    assert preview.cards.count() == 1
+    preview.set_clips(videos, [videos[2].path])
+    assert preview.cards.count() == 1
+    assert preview.spans == spans and len(preview.clips) == 2

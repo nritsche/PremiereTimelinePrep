@@ -23,6 +23,15 @@ class ExportReviewDialog(BoundedDialog):
         explanation.setWordWrap(True)
         explanation.setTextFormat(Qt.PlainText)
         layout.addWidget(explanation)
+        omitted = sum('OMITTED from XML' in notice for notice in notices)
+        self.omission_summary = QLabel(
+            "{} clip(s) could not be included because essential metadata is unavailable. "
+            "They will be omitted from the saved timeline. See their filenames and reasons below; "
+            "cancel and rescan to include them.".format(omitted))
+        self.omission_summary.setTextFormat(Qt.PlainText)
+        self.omission_summary.setWordWrap(True)
+        self.omission_summary.setVisible(bool(omitted))
+        layout.addWidget(self.omission_summary)
         self.table = QTableWidget(len(clips), 5)
         self.table.setHorizontalHeaderLabels(["Order", "Clip", "Recording time (UTC)", "Camera / source", "Review"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)

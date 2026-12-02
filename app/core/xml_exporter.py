@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from app.core.chronological_sorter import chronological_sort
 from app.core.output_safety import check_output_path
+from app.core.media_recovery import positive_number, recover_duration, recover_export_metadata
 
 
 def _rate(value):
@@ -79,12 +80,12 @@ def timeline_rate_notices(videos, excluded_paths=()):
             for _, notice in [timeline_rate(video)] if notice]
 
 
-def _rotation(video):
+def _rotation(video, *, strict=False):
     streams = video.metadata.get("ffprobe.streams", [])
     stream = next((s for s in streams if s.get("codec_type") == "video"
-                   and not s.get("disposition", {}).get("attached_pic")), {})
-    rotation = stream.get("tags", {}).get("rotate", 0)
-    for data in stream.get("side_data_list", []):
+                   and not (s.get("disposition") or {}).get("attached_pic")), {})
+    rotation = (stream.get("tags") or {}).get("rotate", 0)
+    for data in (stream.get("side_data_list") or []):
         if "rotation" in data:
             rotation = data["rotation"]
     try:
@@ -92,20 +93,41 @@ def _rotation(video):
         if not math.isfinite(angle):
             raise ValueError
     except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError("{}: invalid rotation metadata; rescan before XML export".format(video.filename)) from exc
+        if strict:
+            raise ValueError("{}: invalid rotation metadata; XML assumes no rotation; verify orientation in Premiere".format(video.filename)) from exc
+        return 0
     return angle % 360
 
 
-def timeline_export_notices(videos, excluded_paths=()):
-    clips = [v for v in videos if v.path not in set(excluded_paths)]
-    _validate_clips(clips)
-    notices = timeline_rate_notices(clips)
-    for video in clips:
-        notices.extend(_check_media_support(video))
-        if _rotation(video):
+def prepare_timeline(videos, excluded_paths=()):
+    """Recover usable clips and disclose every omission before export approval."""
+    excluded = set(excluded_paths)
+    clips, notices = [], []
+    for video in videos:
+        if video.path in excluded:
+            continue
+        try:
+            recovered, recovery_notices = recover_export_metadata(video)
+            _validate_clip(recovered)
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+            notices.append("{}: OMITTED from XML because essential media metadata is unavailable. "
+                           "{} Rescan this clip to include it; no placeholder duration is invented.".format(
+                               video.filename, exc))
+            continue
+        clips.append(recovered)
+        notices.extend(recovery_notices)
+        rate_notice = timeline_rate(recovered)[1]
+        if rate_notice:
+            notices.append(rate_notice)
+        notices.extend(_check_media_support(recovered))
+        if _rotation(recovered):
             notices.append("{}: source contains rotation metadata. XML references the original media "
                            "without an added rotation effect; verify orientation and framing in Premiere.".format(video.filename))
-    return notices
+    return chronological_sort(clips), notices
+
+
+def timeline_export_notices(videos, excluded_paths=()):
+    return prepare_timeline(videos, excluded_paths)[1]
 
 
 def assembly_frame_spans(clips, sequence_rate):
@@ -114,7 +136,7 @@ def assembly_frame_spans(clips, sequence_rate):
     previous_end = 0
     spans = []
     for video in clips:
-        duration = video.duration_seconds
+        duration = recover_duration(video)[0]
         if not duration or not math.isfinite(duration) or duration <= 0:
             raise ValueError('Valid clip durations are required for timeline timing')
         elapsed += Fraction(str(duration))
@@ -143,7 +165,7 @@ def _inspect_media_support(video):
     streams = video.metadata["ffprobe.streams"]
     if not isinstance(streams, list) or any(not isinstance(stream, dict) for stream in streams):
         raise ValueError("Invalid media stream metadata; rescan before export")
-    video_streams = [s for s in streams if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")]
+    video_streams = [s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")]
     audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
     issues = []
     if not video_streams:
@@ -151,20 +173,34 @@ def _inspect_media_support(video):
     if len(video_streams) > 1:
         issues.append("multiple video streams")
     stream = video_streams[0] if video_streams else {}
-    _rotation(video)
+    try:
+        _rotation(video, strict=True)
+    except ValueError:
+        issues.append("invalid rotation metadata (XML assumes no rotation)")
     if stream.get("sample_aspect_ratio") not in (None, "N/A", "0:1", "1:1"):
         issues.append("non-square pixels")
     if stream.get("field_order") not in (None, "unknown", "progressive"):
         issues.append("interlaced video")
     duration = stream.get("duration")
-    if duration not in (None, "N/A") and abs(float(duration) - video.duration_seconds) > 1 / float(timeline_rate(video)[0][2]):
-        issues.append("different video and container durations")
+    if duration not in (None, "N/A"):
+        known = positive_number(duration)
+        if known is None:
+            issues.append("invalid optional stream duration metadata")
+        elif abs(known - video.duration_seconds) > 1 / float(timeline_rate(video)[0][2]):
+            issues.append("different video and container durations")
     for source in [stream] + audio_streams:
         offset = source.get("start_time", "0")
-        if offset not in (None, "N/A") and abs(float(offset)) > 1 / float(timeline_rate(video)[0][2]):
-            issues.append("nonzero stream start offset")
+        if offset not in (None, "N/A"):
+            try:
+                offset = float(offset)
+                if not math.isfinite(offset):
+                    raise ValueError
+                if abs(offset) > 1 / float(timeline_rate(video)[0][2]):
+                    issues.append("nonzero stream start offset")
+            except (ValueError, TypeError, OverflowError):
+                issues.append("invalid optional stream start offset metadata")
     if issues:
-        return ["{}: {}. XML references the original media and uses the container duration, "
+        return ["{}: {}. XML references the original media and uses the recovered/reported duration, "
                 "with source in-point zero; Premiere interprets embedded stream timing and display "
                 "properties. No normalization or sync correction is applied. Verify the selected "
                 "video stream, clip boundaries, framing, field order and audio sync after import. "
@@ -207,26 +243,20 @@ def _audio_layout(video):
     return layout
 
 
-def _validate_clips(clips):
-    """Report all blocking metadata problems together before opening export review."""
-    errors = []
-    for video in clips:
-        try:
-            if video.error or not video.duration_seconds or not math.isfinite(video.duration_seconds) or video.duration_seconds <= 0:
-                raise ValueError("{}: valid media duration is required; rescan with FFprobe".format(video.filename))
-            if not video.width or not video.height:
-                raise ValueError("{}: video dimensions are missing; rescan with FFprobe".format(video.filename))
-            if not Path(video.path).is_absolute():
-                raise ValueError("Media paths must be absolute")
-            _check_media_support(video)
-            timeline_rate(video)
-            _audio_layout(video)
-        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
-            message = str(exc)
-            errors.append(message if message.startswith(video.filename + ":")
-                          else "{}: {}".format(video.filename, message))
-    if errors:
-        raise ValueError("Cannot export these clips; rescan or exclude them:\n\n" + "\n".join(errors))
+def _validate_clip(video):
+    """Require enough evidence to describe this clip without fabricating media."""
+    if video.error:
+        raise ValueError("scan failed: {}".format(video.error))
+    if positive_number(video.duration_seconds) is None:
+        raise ValueError("No usable duration in container, stream or alternate metadata")
+    if any(positive_number(value) is None or not float(value).is_integer()
+           for value in (video.width, video.height)):
+        raise ValueError("Video dimensions are missing or invalid")
+    if not Path(video.path).is_absolute():
+        raise ValueError("Media paths must be absolute")
+    _check_media_support(video)
+    timeline_rate(video)
+    _audio_layout(video)
 
 
 def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological footage"):
@@ -240,10 +270,10 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     if Path(path).suffix.lower() != ".xml":
         raise ValueError("Choose a .xml filename")
     excluded = set(excluded_paths)
-    clips = chronological_sort([v for v in videos if v.path not in excluded])
+    clips, notices = prepare_timeline(videos, excluded)
     if not clips:
-        raise ValueError("Include at least one clip before exporting")
-    _validate_clips(clips)
+        raise ValueError("Include at least one clip with usable media metadata before exporting.\n\n"
+                         + "\n\n".join(notices))
     rates = [timeline_rate(video)[0] for video in clips]
     audio_layouts = [_audio_layout(video) for video in clips]
     root = ET.Element("xmeml", version="5")
@@ -308,7 +338,6 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
                 _text(link, "trackindex", max(1, linked_channel))
                 _text(link, "clipindex", index if linked_channel == 0 else audio_clip_counts[linked_channel - 1])
     _text(sequence, "duration", end)
-    notices = timeline_export_notices(clips)
     if notices:
         _text(ET.SubElement(sequence, "logginginfo"), "lognote", "\n".join(notices))
     ET.indent(root)
