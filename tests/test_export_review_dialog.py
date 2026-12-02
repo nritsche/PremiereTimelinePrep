@@ -81,12 +81,17 @@ def test_long_save_error_scrolls_and_ok_is_always_available(application):
     assert dialog.result() == QDialog.Accepted
 
 
-def test_omissions_are_prominent_before_save(application):
-    dialog = ExportReviewDialog([], notices=['bad.mov: OMITTED from XML because duration is missing.'], exporting=True)
+def test_placeholder_entries_are_prominent_before_save(application):
+    from app.core.xml_exporter import prepare_timeline
+    video = VideoFile('/bad.mov', 'bad.mov', 1)
+    clips, notices = prepare_timeline([video])
+    dialog = ExportReviewDialog(clips, notices=notices, exporting=True)
     dialog.show()
     application.processEvents()
-    assert dialog.omission_summary.isVisible()
-    assert '1 clip(s)' in dialog.omission_summary.text()
-    assert 'omitted from the saved timeline' in dialog.omission_summary.text()
+    assert dialog.placeholder_summary.isVisible()
+    assert '1 clip(s)' in dialog.placeholder_summary.text()
+    assert 'No selected clips are omitted' in dialog.placeholder_summary.text()
+    assert dialog.table.rowCount() == 1
+    assert 'CHECK METADATA' in dialog.table.item(0, 4).text()
     assert 'bad.mov' in dialog.timing_details.toPlainText()
     dialog.close()

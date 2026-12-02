@@ -1,4 +1,4 @@
-"""Recover technical metadata from recorded evidence without inventing media timing."""
+"""Recover technical metadata and keep uncertain sources as explicit XML placeholders."""
 from dataclasses import replace
 from fractions import Fraction
 import math
@@ -125,3 +125,71 @@ def recover_export_metadata(video):
             setattr(result, key, int(alternate))
             notices.append(f'{video.filename}: recovered {key} from video stream metadata.')
     return result, notices
+
+
+PLACEHOLDER_SECONDS = 5.0
+PLACEHOLDER_NOTICE = 'export.placeholder_notice'
+
+
+def placeholder_clip(video, reason):
+    """Keep the source in the assembly using explicit, temporary XML assumptions."""
+    metadata = dict(video.metadata) if isinstance(video.metadata, dict) else {}
+    assumptions = []
+    try:
+        duration, _ = recover_duration(video)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        duration = positive_number(video.duration_seconds)
+    if duration is None:
+        duration = PLACEHOLDER_SECONDS
+        assumptions.append('temporary 5-second duration; adjust to the full source length in Premiere')
+    dimensions = {}
+    for key, default in (('width', 1920), ('height', 1080)):
+        value = positive_number(getattr(video, key))
+        if value is None or not value.is_integer():
+            value = default
+            assumptions.append(f'temporary {key} {default}')
+        dimensions[key] = int(value)
+    try:
+        sources = media_streams(video)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        sources = []
+    streams = []
+    for source in sources:
+        stream = dict(source)
+        # Optional malformed dictionaries must not hide an otherwise valid source.
+        stream['disposition'] = source.get('disposition') if isinstance(source.get('disposition'), dict) else {}
+        stream['tags'] = source.get('tags') if isinstance(source.get('tags'), dict) else {}
+        side_data = source.get('side_data_list')
+        stream['side_data_list'] = [entry for entry in side_data if isinstance(entry, dict)] if isinstance(side_data, list) else []
+        if stream.get('codec_type') == 'audio':
+            channels = positive_number(stream.get('channels'))
+            if channels is None or not channels.is_integer() or channels > 256:
+                channels = 2
+                assumptions.append('temporary stereo audio layout; restore the source channel layout in Premiere')
+            sample_rate = positive_number(stream.get('sample_rate'))
+            if sample_rate is None or not sample_rate.is_integer():
+                sample_rate = 48000
+                assumptions.append('temporary 48000 Hz audio description')
+            stream.update(channels=int(channels), sample_rate=int(sample_rate))
+        streams.append(stream)
+    if not any(s.get('codec_type') == 'video' and not s['disposition'].get('attached_pic') for s in streams):
+        streams.insert(0, {'codec_type': 'video', 'disposition': {}})
+        assumptions.append('temporary video stream description')
+    if not any(s.get('codec_type') == 'audio' for s in streams) and (video.audio_codec or not sources):
+        channels = positive_number(metadata.get('ffprobe.audio_channels'))
+        if channels is None or not channels.is_integer() or channels > 256:
+            channels = 2
+            assumptions.append('temporary stereo audio layout; verify whether the source has audio')
+        sample_rate = positive_number(metadata.get('ffprobe.audio_sample_rate'))
+        if sample_rate is None or not sample_rate.is_integer():
+            sample_rate = 48000
+            assumptions.append('temporary 48000 Hz audio description')
+        streams.append({'codec_type': 'audio', 'channels': int(channels), 'sample_rate': int(sample_rate)})
+    metadata['ffprobe.streams'] = streams
+    metadata[PLACEHOLDER_NOTICE] = (
+        f'{video.filename}: CHECK METADATA: included in XML with its original source path. '
+        f'{reason}. ' + ('; '.join(dict.fromkeys(assumptions)) or 'temporary sanitized stream metadata') + '. '
+        'This entry preserves the clip, but does not confirm its full duration, decoding or audio sync. '
+        'Check the source in Premiere and extend, trim or relink it as needed. Original media is unchanged.')
+    return replace(video, metadata=metadata, duration_seconds=duration, **dimensions,
+                   error=None, warnings=list(video.warnings) + [metadata[PLACEHOLDER_NOTICE]])

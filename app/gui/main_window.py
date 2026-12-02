@@ -555,7 +555,7 @@ class MainWindow(QMainWindow):
         try:
             clips, notices = prepare_timeline(self.videos, self.excluded_paths)
             if not clips:
-                raise ValueError("No clips have usable media metadata.\n\n" + "\n\n".join(notices))
+                raise ValueError("No clips are selected for export.\n\n" + "\n\n".join(notices))
         except (ValueError, TypeError) as exc:
             show_warning(self, "Timeline could not be saved for Premiere", str(exc))
             return

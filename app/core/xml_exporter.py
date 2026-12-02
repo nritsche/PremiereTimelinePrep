@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 
 from app.core.chronological_sorter import chronological_sort
 from app.core.output_safety import check_output_path
-from app.core.media_recovery import positive_number, recover_duration, recover_export_metadata
+from app.core.media_recovery import (positive_number, recover_duration, recover_export_metadata,
+                                     placeholder_clip, PLACEHOLDER_NOTICE)
 
 
 def _rate(value):
@@ -63,7 +64,7 @@ def timeline_rate(video):
         nominal = float(Fraction(video.metadata.get("ffprobe.r_frame_rate", "0/1")))
         if abs(nominal - average) / average <= .02:
             chosen = _rate(nominal)
-    except (ValueError, TypeError, ZeroDivisionError):
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
         pass
     if chosen is None:
         standards = [Fraction(rate) for rate in (12, 15, 24, 25, 30, 48, 50, 60, 100, 120, 240)]
@@ -100,22 +101,25 @@ def _rotation(video, *, strict=False):
 
 
 def prepare_timeline(videos, excluded_paths=()):
-    """Recover usable clips and disclose every omission before export approval."""
+    """Keep every selected clip; disclose recovered metadata and temporary assumptions."""
     excluded = set(excluded_paths)
     clips, notices = [], []
     for video in videos:
         if video.path in excluded:
             continue
+        if not Path(video.path).is_absolute():
+            raise ValueError("{}: media paths must be absolute; no clips have been omitted".format(video.filename))
+        recovered, recovery_notices = video, []
         try:
             recovered, recovery_notices = recover_export_metadata(video)
             _validate_clip(recovered)
         except (ValueError, TypeError, AttributeError, OverflowError) as exc:
-            notices.append("{}: OMITTED from XML because essential media metadata is unavailable. "
-                           "{} Rescan this clip to include it; no placeholder duration is invented.".format(
-                               video.filename, exc))
-            continue
+            recovered = placeholder_clip(recovered, str(exc))
+            _validate_clip(recovered)
         clips.append(recovered)
         notices.extend(recovery_notices)
+        if recovered.metadata.get(PLACEHOLDER_NOTICE):
+            notices.append(recovered.metadata[PLACEHOLDER_NOTICE])
         rate_notice = timeline_rate(recovered)[1]
         if rate_notice:
             notices.append(rate_notice)
@@ -231,20 +235,22 @@ def _audio_layout(video):
     layout = []
     for stream in streams:
         try:
-            channels = int(stream.get("channels"))
-            sample_rate = int(stream.get("sample_rate") or 48000)
+            channels_value = positive_number(stream.get("channels"))
+            sample_value = positive_number(stream.get("sample_rate") or 48000)
+            if channels_value is None or sample_value is None or not channels_value.is_integer() or not sample_value.is_integer():
+                raise ValueError
+            channels = int(channels_value)
+            sample_rate = int(sample_value)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError("{}: audio channel details are missing or invalid; rescan before XML export".format(video.filename)) from exc
-        if not 1 <= channels <= 32 or sample_rate <= 0:
+        if not 1 <= channels <= 256 or sample_rate <= 0:
             raise ValueError("{}: unsupported audio channel count or sample rate".format(video.filename))
         layout.append((channels, sample_rate))
-    if sum(channels for channels, _ in layout) > 32:
-        raise ValueError("{}: unsupported audio channel count (maximum 32)".format(video.filename))
     return layout
 
 
 def _validate_clip(video):
-    """Require enough evidence to describe this clip without fabricating media."""
+    """Validate the XML description after recovery or explicit placeholder fallback."""
     if video.error:
         raise ValueError("scan failed: {}".format(video.error))
     if positive_number(video.duration_seconds) is None:
@@ -272,7 +278,7 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     excluded = set(excluded_paths)
     clips, notices = prepare_timeline(videos, excluded)
     if not clips:
-        raise ValueError("Include at least one clip with usable media metadata before exporting.\n\n"
+        raise ValueError("Include at least one clip before exporting.\n\n"
                          + "\n\n".join(notices))
     rates = [timeline_rate(video)[0] for video in clips]
     audio_layouts = [_audio_layout(video) for video in clips]
@@ -307,7 +313,10 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
         ids = ["video-{}".format(index)] + ["audio-{}-{}".format(index, ch + 1) for ch in range(channels)]
         for channel in range(channels + 1):
             item = ET.SubElement(video_track if channel == 0 else audio_tracks[channel - 1], "clipitem", id=ids[channel])
-            _text(item, "name", video.filename)
+            placeholder_notice = video.metadata.get(PLACEHOLDER_NOTICE)
+            _text(item, "name", ("[CHECK METADATA] " if placeholder_notice else "") + video.filename)
+            if placeholder_notice:
+                _text(ET.SubElement(item, "logginginfo"), "lognote", placeholder_notice)
             _write_rate(item, rate)
             for key, value in (("duration", source_frames), ("start", start), ("end", end), ("in", 0), ("out", source_frames)):
                 _text(item, key, value)

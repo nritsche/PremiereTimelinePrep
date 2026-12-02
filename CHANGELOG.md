@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Recover missing clip durations and dimensions from alternate metadata; export usable footage with prominent omission notices for unrecoverable clips and matching preview timing. Treat malformed optional stream timing and rotation as review notices.
+- Recover missing clip durations and dimensions from alternate metadata; retain every selected source in XML, using clearly labeled metadata placeholders when needed and matching preview timing. Unknown duration gets a temporary five-second entry. Treat malformed optional stream timing and rotation as review notices.
 - Restore the scanned-footage search bar across both visual and metadata review tabs, filtering filenames and camera sources without changing timeline inclusion.
 
 - Export unusual source timing and display properties with explicit review/XML notices instead of blocking; report blocking metadata errors across all included clips before saving.

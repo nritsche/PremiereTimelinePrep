@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox,
                                QTableWidgetItem, QTabWidget)
 
 from app.core.chronological_sorter import chronological_sort
+from app.core.media_recovery import PLACEHOLDER_NOTICE
 from app.gui.timeline_preview import TimelinePreview
 from app.gui.bounded_dialog import BoundedDialog
 
@@ -23,15 +24,16 @@ class ExportReviewDialog(BoundedDialog):
         explanation.setWordWrap(True)
         explanation.setTextFormat(Qt.PlainText)
         layout.addWidget(explanation)
-        omitted = sum('OMITTED from XML' in notice for notice in notices)
-        self.omission_summary = QLabel(
-            "{} clip(s) could not be included because essential metadata is unavailable. "
-            "They will be omitted from the saved timeline. See their filenames and reasons below; "
-            "cancel and rescan to include them.".format(omitted))
-        self.omission_summary.setTextFormat(Qt.PlainText)
-        self.omission_summary.setWordWrap(True)
-        self.omission_summary.setVisible(bool(omitted))
-        layout.addWidget(self.omission_summary)
+        placeholders = sum(bool(clip.metadata.get(PLACEHOLDER_NOTICE)) for clip in clips)
+        self.placeholder_summary = QLabel(
+            "{} clip(s) are included as metadata placeholders linked to their original files. "
+            "Unknown durations use a temporary 5-second entry. They are labeled CHECK METADATA "
+            "in Premiere; check and adjust their full duration, framing and audio after import. "
+            "No selected clips are omitted.".format(placeholders))
+        self.placeholder_summary.setTextFormat(Qt.PlainText)
+        self.placeholder_summary.setWordWrap(True)
+        self.placeholder_summary.setVisible(bool(placeholders))
+        layout.addWidget(self.placeholder_summary)
         self.table = QTableWidget(len(clips), 5)
         self.table.setHorizontalHeaderLabels(["Order", "Clip", "Recording time (UTC)", "Camera / source", "Review"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -46,6 +48,8 @@ class ExportReviewDialog(BoundedDialog):
             stamp = video.selected_timestamp
             instant = stamp.normalized if stamp else None
             flags = []
+            if video.metadata.get(PLACEHOLDER_NOTICE):
+                flags.append("CHECK METADATA — included as placeholder")
             if not instant:
                 flags.append("No recording date — placed last")
             if stamp and stamp.confidence < .7:
