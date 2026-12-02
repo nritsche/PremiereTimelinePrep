@@ -8,8 +8,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QSlider, QSplitter, QVBoxLayout, QWidget, QSizePolicy, QScrollArea)
 
-from app.core.chronological_sorter import chronological_sort
-from app.core.xml_exporter import assembly_frame_spans, timeline_rate
+from app.core.xml_exporter import assembly_frame_spans, timeline_rate, prepare_timeline
+from app.core.media_recovery import recover_duration
 from app.gui.thumbnail_service import ThumbnailService
 
 
@@ -86,6 +86,8 @@ class TimelinePreview(QWidget):
         super().__init__(parent)
         self.videos, self.clips, self.spans = [], [], []
         self.excluded = set()
+        self.search_query = ""
+        self.unusable_paths = set()
         self.generation = 0
         self.current_path = None
         self.frame_token = 0
@@ -207,7 +209,8 @@ class TimelinePreview(QWidget):
         self.service.stop()
         self.videos = list(videos)
         self.excluded = set(excluded_paths)
-        self.clips = chronological_sort([v for v in videos if v.path not in self.excluded])
+        self.clips, notices = prepare_timeline(self.videos, self.excluded)
+        self.unusable_paths = {v.path for v in self.videos if v.path not in self.excluded} - {v.path for v in self.clips}
         self.spans = []
         try:
             rate = timeline_rate(self.clips[0])[0][2]
@@ -227,10 +230,18 @@ class TimelinePreview(QWidget):
         self.sources.setCurrentIndex(max(0, self.sources.findText(current)))
         self.sources.blockSignals(False)
         total = clock(self.spans[-1][1]) if self.spans else 'duration unavailable'
-        self.summary.setText(f'{len(self.clips)} included clips · {len(sources)} automatic/manual sources · {total}\n'
+        omitted = f' · {len(self.unusable_paths)} clips omitted: metadata unavailable' if self.unusable_paths else ''
+        self.summary.setToolTip('\n\n'.join(notices))
+        self.summary.setText(f'{len(self.clips)} included clips · {len(sources)} automatic/manual sources · {total}{omitted}\n'
                              'This is the XML assembly order: clips join end-to-end, with recording gaps removed. '
                              'Source browsing changes the cards, not the exported order.')
         self._populate_cards()
+
+    def set_search_query(self, query):
+        query = query.casefold().strip()
+        if query != self.search_query:
+            self.search_query = query
+            self._populate_cards()
 
     def _populate_cards(self, *_args):
         self.cards.blockSignals(True)
@@ -243,11 +254,15 @@ class TimelinePreview(QWidget):
         placeholder = QPixmap(240, 135)
         placeholder.fill(QColor('#dce3eb'))
         for video in entries:
+            if self.search_query and not any(self.search_query in value.casefold()
+                                             for value in (video.filename, video.camera or 'Unknown')):
+                continue
             if self.sources.currentIndex() and video.camera != self.sources.currentText():
                 continue
             index = numbers.get(video.path)
             start = clock(self.spans[index][0]) if index is not None and self.spans else 'Time unavailable'
-            order = f'#{index + 1} · {start}' if index is not None else 'Excluded from timeline'
+            order = (f'#{index + 1} · {start}' if index is not None else
+                     'Omitted: metadata unavailable' if video.path in self.unusable_paths else 'Excluded from timeline')
             item = QListWidgetItem(QIcon(placeholder), f'{order}\n{video.camera or "Unknown"}\n{video.filename}')
             item.setData(Qt.UserRole, video.path)
             item.setToolTip(video.path)
@@ -268,7 +283,7 @@ class TimelinePreview(QWidget):
             self.correct_source.setEnabled(False)
             self._pixmap = QPixmap()
             self.image.clear()
-            self.image.setText('No clips in this view. Browse by source to restore excluded clips.')
+            self.image.setText('No matching clips. Clear search or change source filters. Browse by source to inspect excluded or omitted clips.')
             self.description.clear()
         self.visible_timer.start()
 
@@ -281,7 +296,7 @@ class TimelinePreview(QWidget):
             if path not in self.requested and self.cards.visualItemRect(item).intersects(viewport):
                 self.requested.add(path)
                 video = videos[path]
-                sample = min(2., max(0., (video.duration_seconds or 0) * .1))
+                sample = min(2., max(0., (recover_duration(video)[0] or 0) * .1))
                 self.service.request(video, sample, ('card', self.generation, path))
 
     def _select_card(self, item, _previous):
@@ -296,6 +311,8 @@ class TimelinePreview(QWidget):
         self._show_video(video, 0.)
         if path in self.excluded:
             self.position.setText('Excluded clip')
+        elif path in self.unusable_paths:
+            self.position.setText('Omitted: metadata unavailable')
         for index, clip in enumerate(self.clips):
             if clip.path == path and self.spans:
                 self.scrub.blockSignals(True)
@@ -318,6 +335,8 @@ class TimelinePreview(QWidget):
         stamp = video.selected_timestamp
         date = stamp.normalized.isoformat(timespec='seconds') if stamp and stamp.normalized else 'No capture date — placed last'
         warning = ('\n' + '\n'.join(video.warnings[:3])) if video.warnings else ''
+        if video.path in self.unusable_paths:
+            warning += '\nOmitted from XML: essential media metadata unavailable. Rescan to include this clip.'
         self.description.setText(f'{video.filename}\n{video.camera or "Unknown"}\nCapture: {date}\n'
                                  f'Clip frame at {clock(seconds)}{warning}')
         self.description.setToolTip('\n'.join(video.warnings))
@@ -364,7 +383,7 @@ class TimelinePreview(QWidget):
         position = self.strip.position
         index = min(len(self.clips) - 1, bisect_right([end for _, end in self.spans], position))
         video = self.clips[index]
-        seconds = max(0., min(position - self.spans[index][0], max(0., (video.duration_seconds or 0) - .05)))
+        seconds = max(0., min(position - self.spans[index][0], max(0., (recover_duration(video)[0] or 0) - .05)))
         item = self.items.get(video.path)
         if item:
             self.cards.blockSignals(True)

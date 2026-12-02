@@ -240,14 +240,16 @@ def test_rotation_preserves_source_and_uses_display_sequence_dimensions(tmp_path
 
 
 @pytest.mark.parametrize('angle', ['invalid', 'nan', 'inf', None])
-def test_invalid_rotation_does_not_replace_existing_export(tmp_path, angle):
+def test_invalid_optional_rotation_exports_with_notice(tmp_path, angle):
     video = clip('bad.mov')
     video.metadata['ffprobe.streams'][0]['tags'] = {'rotate': angle}
     path = tmp_path / 'timeline.xml'
-    path.write_text('keep')
-    with pytest.raises(ValueError, match='invalid rotation metadata'):
-        write_timeline_xml(path, [video])
-    assert path.read_text() == 'keep'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert 'invalid rotation metadata' in root.findtext('./sequence/logginginfo/lognote')
+    assert root.findtext('./sequence/media/video/format/samplecharacteristics/width') == '1920'
+    assert video.metadata['ffprobe.streams'][0]['tags']['rotate'] is angle
+
 
 
 @pytest.mark.parametrize('properties,extra,notice', [
@@ -286,12 +288,70 @@ def test_preflight_reports_all_invalid_clips_before_overwriting(tmp_path):
     second.metadata.pop('ffprobe.audio_channels')
     path = tmp_path / 'timeline.xml'
     path.write_text('keep')
-    for action in (lambda: timeline_export_notices([first, second]),
-                   lambda: write_timeline_xml(path, [first, second])):
-        with pytest.raises(ValueError) as error:
-            action()
-        assert first.filename in str(error.value)
-        assert second.filename in str(error.value)
-        assert 'duration' in str(error.value)
-        assert 'audio channel' in str(error.value)
+    notices = '\n'.join(timeline_export_notices([first, second]))
+    assert first.filename in notices and second.filename in notices
+    assert notices.count('OMITTED from XML') == 2
+    with pytest.raises(ValueError) as error:
+        write_timeline_xml(path, [first, second])
+    assert first.filename in str(error.value) and second.filename in str(error.value)
     assert path.read_text() == 'keep'
+
+
+@pytest.mark.parametrize('broken', [
+    {'duration_seconds': None},
+    {'duration_seconds': float('nan')},
+    {'duration_seconds': float('inf')},
+    {'duration_seconds': -1},
+    {'width': None},
+    {'height': -1},
+    {'width': float('nan')},
+    {'error': 'tool failed'},
+    {'metadata': {}},
+    {'metadata': {'ffprobe.streams': 'broken'}},
+])
+def test_unrecoverable_clips_do_not_block_usable_footage(tmp_path, broken):
+    from app.core.xml_exporter import prepare_timeline
+    good, bad = clip('good.mov'), clip('broken.mov')
+    for key, value in broken.items():
+        setattr(bad, key, value)
+    before = repr(bad)
+    clips, notices = prepare_timeline([bad, good])
+    assert [v.path for v in clips] == [good.path]
+    assert 'broken.mov: OMITTED from XML' in '\n'.join(notices)
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [bad, good])
+    root = ET.parse(path).getroot()
+    assert [item.findtext('name') for item in root.findall('./sequence/media/video/track/clipitem')] == ['good.mov']
+    assert root.findtext('./sequence/duration') == '50'
+    assert '\n'.join(notices) == root.findtext('./sequence/logginginfo/lognote')
+    assert repr(bad) == before
+
+
+@pytest.mark.parametrize('field,value', [
+    ('duration', 'invalid'), ('duration', 'nan'), ('duration', float('inf')),
+    ('start_time', 'invalid'), ('start_time', 'nan'), ('start_time', float('inf')),
+])
+def test_bad_optional_stream_timing_does_not_block_export(tmp_path, field, value):
+    video = clip('optional.mov')
+    video.metadata['ffprobe.streams'][0][field] = value
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert root.findtext('./sequence/duration') == '50'
+    assert 'invalid optional stream' in root.findtext('./sequence/logginginfo/lognote')
+
+
+def test_recovered_durations_dimensions_and_legacy_streams_export_without_mutating_scan(tmp_path):
+    video = clip('recovered.mov')
+    video.duration_seconds = video.width = video.height = None
+    stream = video.metadata.pop('ffprobe.streams')[0]
+    stream.update(duration_ts='180000', time_base='1/90000', width=1920, height=1080)
+    video.metadata['ffprobe.video_stream'] = stream
+    before = repr(video)
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert root.findtext('./sequence/duration') == '50'
+    assert root.findtext('./sequence/media/video/format/samplecharacteristics/width') == '1920'
+    assert 'recovered duration' in root.findtext('./sequence/logginginfo/lognote')
+    assert repr(video) == before
