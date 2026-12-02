@@ -11,11 +11,17 @@ been verified in Premiere. Check picture, sound, and sync before using it for an
 
 ## Run on Windows
 
-Download the **tested** Windows artifact from the newest successful build in
+Download the [latest experimental Windows build](https://github.com/nritsche/PremiereTimelinePrep/releases/download/latest-build/PremiereTimelinePrep-windows-x64.zip)
+(no GitHub sign-in needed), or a **tested** artifact from
 [GitHub Actions](https://github.com/nritsche/PremiereTimelinePrep/actions), unzip the
 whole package, and run `PremiereTimelinePrep.exe`. Keep its `_internal/` folder beside it; the portable app is no longer a single-file bundle. FFmpeg (for images), FFprobe and ExifTool are bundled;
 Python is not needed. Keep the included notices, manifest and checksums with the
 executable. Successful builds upload experimental development artifacts automatically. The distribution review is still pending; these artifacts are not a reviewed public release.
+
+The public **Latest build** prerelease updates after successful default-branch Windows
+builds, including packaged-app tests. It includes the full portable package and a
+SHA-256 checksum; it is experimental and does not indicate completion of the
+distribution review or manual Premiere validation. Pull requests cannot publish it.
 
 Versioned downloads will be available on the repository's Releases page after the
 [distribution review](docs/RELEASE_CHECKLIST.md) is complete. Builds are unsigned;
@@ -100,7 +106,7 @@ Release packages stage only the metadata executables, their required neighboring
 DLLs/runtime files and notices. The manifest records versions and hashes; identical
 binary output across rebuilds is not claimed.
 
-Public downloads require a license/source distribution review. The manual
+Versioned releases require a license/source distribution review. The manual
 [draft-release workflow](.github/workflows/draft-release.yml) verifies a tested
 artifact, corresponding-source checksum, and license materials, then creates a
 **draft prerelease**, not a published release. See [third-party notices](THIRD_PARTY_NOTICES.md)

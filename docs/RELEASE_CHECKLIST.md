@@ -4,6 +4,11 @@ Source publication and executable publication have different prerequisites.
 Check boxes only when the work has actually been verified. Automated tests do not
 complete the legal review or the Premiere integration check.
 
+The rolling `latest-build` public experimental prerelease is published automatically
+from successful default-branch Windows builds, including packaged-app tests. This is
+separate from the reviewed versioned-release process below; public availability does
+not mark any review complete. It preserves the portable package's tools and notices.
+
 ## Source publication
 
 - [x] Maintainer selected the standard MIT license; LICENSE and pyproject metadata agree.
@@ -23,7 +28,7 @@ complete the legal review or the Premiere integration check.
 - [ ] Include exact corresponding source and build/configuration materials required by each component's distribution terms. Verify source correspondence to the bundled hashes/versions.
 - [ ] Verify Qt library replacement/relinking requirements and document the supported rebuild/replacement method.
 - [ ] Put reviewed full license texts under licenses/; rebuild so they accompany the artifact.
-- [ ] Complete the distribution review before publishing a versioned release. Experimental Windows artifacts are uploaded by successful builds while this review remains pending.
+- [ ] Complete the distribution review before publishing a versioned release. Experimental Windows artifacts and the rolling public prerelease are uploaded by successful builds while this review remains pending.
 - [ ] Prepare a corresponding-source ZIP with completed distribution-review.json, exact distribution inventory hash, per-component rationale and material hashes; record the ZIP SHA-256. Primary-source collection alone is not completion. Do not substitute only moving upstream links.
 - [ ] Run the manual draft-release workflow with the successful build run ID and reviewed source ZIP. It rejects missing project/upstream license materials and failed artifact self-tests.
 - [ ] Review the draft assets and notes. Publish manually only after the checks above are complete.
