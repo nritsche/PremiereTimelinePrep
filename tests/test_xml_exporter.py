@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -87,6 +88,37 @@ def test_nonstandard_rates_are_disclosed_and_preserve_elapsed_time(tmp_path):
 
 
 @pytest.mark.parametrize('rate', [None, 0, float('nan'), float('inf'), -1, 300])
-def test_invalid_rate_cannot_export(tmp_path, rate):
-    with pytest.raises(ValueError):
-        write_timeline_xml(tmp_path / 'timeline.xml', [clip('invalid.mov', rate)])
+def test_invalid_rate_exports_with_disclosed_fallback(tmp_path, rate):
+    video = clip('invalid.mov', rate)
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [video])
+    root = ET.parse(path).getroot()
+    assert root.findtext('./sequence/rate/timebase') == '30'
+    assert root.findtext('./sequence/duration') == '60'
+    assert 'XML assumes 30.000000 fps' in root.findtext('./sequence/logginginfo/lognote')
+    assert video.frame_rate is rate
+
+
+@pytest.mark.parametrize('nominal', ['25/1', '30000/1001'])
+def test_missing_rate_uses_alternate_metadata_and_keeps_mixed_timing(tmp_path, nominal):
+    from app.core.xml_exporter import timeline_rate
+    first = clip('a.mov', None, 2)
+    first.metadata['ffprobe.r_frame_rate'] = nominal
+    second = clip('b.mov', 24, 3)
+    rate, notice = timeline_rate(first)
+    assert float(rate[2]) == float(Fraction(nominal))
+    assert 'ffprobe.r_frame_rate' in notice
+    path = tmp_path / 'timeline.xml'
+    write_timeline_xml(path, [first, second])
+    root = ET.parse(path).getroot()
+    items = root.findall('./sequence/media/video/track/clipitem')
+    assert items[0].findtext('end') == items[1].findtext('start')
+    assert int(root.findtext('./sequence/duration')) == round(5 * rate[2])
+
+
+@pytest.mark.parametrize('nominal', ['0/0', 'garbage', '300/1', None])
+def test_unusable_alternate_rate_uses_default(nominal):
+    from app.core.xml_exporter import timeline_rate
+    video = clip('bad.mov', None)
+    video.metadata['ffprobe.r_frame_rate'] = nominal
+    assert timeline_rate(video)[0][0] == 30

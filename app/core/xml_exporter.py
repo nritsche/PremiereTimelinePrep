@@ -29,8 +29,30 @@ def timeline_rate(video):
     This describes elapsed time; it does not convert VFR media to CFR.
     """
     average = video.frame_rate
-    if not average or not math.isfinite(average) or average < 1 or average > 240:
-        raise ValueError("{}: frame rate must be between 1 and 240 fps".format(video.filename))
+    if (type(average) not in (int, float) or not math.isfinite(average)
+            or average < 1 or average > 240):
+        # XML boundaries are frame counts: always supply an explicit timebase.
+        # Keep the original metadata intact so the assumption remains auditable.
+        chosen = None
+        source = "default"
+        for field in ("ffprobe.r_frame_rate", "ffprobe.avg_frame_rate"):
+            try:
+                candidate = float(Fraction(video.metadata.get(field, "0/1")))
+                if math.isfinite(candidate) and 1 <= candidate <= 240:
+                    try:
+                        chosen = _rate(candidate)
+                    except ValueError:
+                        chosen = _rate(round(candidate))
+                    source = field
+                    break
+            except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+                continue
+        chosen = chosen or _rate(30)
+        notice = ("{}: missing or invalid reported frame rate ({!r}); XML assumes {:.6f} fps "
+                  "using {}. Timing may be incorrect; verify clip duration, playback and audio sync "
+                  "in Premiere. Original media is unchanged.").format(
+                      video.filename, average, float(chosen[2]), source)
+        return chosen, notice
     try:
         return _rate(average), None
     except ValueError:
