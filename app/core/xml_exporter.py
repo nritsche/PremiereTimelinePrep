@@ -121,8 +121,6 @@ def _inspect_media_support(video):
         raise ValueError("Video stream details are missing; rescan before XML export")
     if len(video_streams) > 1:
         issues.append("multiple video streams")
-    if len(audio_streams) > 1:
-        issues.append("multiple audio streams")
     stream = video_streams[0] if video_streams else {}
     rotation = stream.get("tags", {}).get("rotate", 0)
     for data in stream.get("side_data_list", []):
@@ -152,6 +150,33 @@ def _check_media_support(video):
         raise ValueError("{}: invalid stream metadata; rescan before XML export".format(video.filename)) from exc
 
 
+def _audio_layout(video):
+    """Return each source audio stream's channels and sample rate in file order.
+
+    XMEML source track indices address channels consecutively across streams.
+    Keep separate file/media/audio elements to describe each stream's format.
+    """
+    streams = [s for s in video.metadata["ffprobe.streams"]
+               if s.get("codec_type") == "audio"]
+    # Compatibility with older sessions that only stored aggregate audio data.
+    if not streams and video.audio_codec:
+        streams = [{"channels": video.metadata.get("ffprobe.audio_channels"),
+                    "sample_rate": video.metadata.get("ffprobe.audio_sample_rate", 48000)}]
+    layout = []
+    for stream in streams:
+        try:
+            channels = int(stream.get("channels"))
+            sample_rate = int(stream.get("sample_rate") or 48000)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("{}: audio channel details are missing or invalid; rescan before XML export".format(video.filename)) from exc
+        if not 1 <= channels <= 32 or sample_rate <= 0:
+            raise ValueError("{}: unsupported audio channel count or sample rate".format(video.filename))
+        layout.append((channels, sample_rate))
+    if sum(channels for channels, _ in layout) > 32:
+        raise ValueError("{}: unsupported audio channel count (maximum 32)".format(video.filename))
+    return layout
+
+
 def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological footage"):
     """Write a contiguous assembly with linked video and per-channel audio.
 
@@ -167,6 +192,7 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     if not clips:
         raise ValueError("Include at least one clip before exporting")
     rates = []
+    audio_layouts = []
     for video in clips:
         if video.error or not video.duration_seconds or not math.isfinite(video.duration_seconds) or video.duration_seconds <= 0:
             raise ValueError("{}: valid media duration is required; rescan with FFprobe".format(video.filename))
@@ -176,8 +202,7 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
             raise ValueError("Media paths must be absolute")
         _check_media_support(video)
         rates.append(timeline_rate(video)[0])
-        if video.audio_codec and not video.metadata.get("ffprobe.audio_channels"):
-            raise ValueError("{}: audio channel details are missing; rescan before XML export".format(video.filename))
+        audio_layouts.append(_audio_layout(video))
     root = ET.Element("xmeml", version="5")
     sequence = ET.SubElement(root, "sequence", id="sequence-1")
     _text(sequence, "name", name)
@@ -195,11 +220,9 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
     audio_tracks = []
     audio_clip_counts = []
     spans = assembly_frame_spans(clips, sequence_rate[2])
-    for index, (video, rate, (start, end)) in enumerate(zip(clips, rates, spans), 1):
+    for index, (video, rate, layout, (start, end)) in enumerate(zip(clips, rates, audio_layouts, spans), 1):
         source_frames = max(1, round(Fraction(str(video.duration_seconds)) * rate[2]))
-        channels = int(video.metadata.get("ffprobe.audio_channels", 0)) if video.audio_codec else 0
-        if channels < 0 or channels > 32:
-            raise ValueError("Unsupported audio channel count")
+        channels = sum(count for count, _ in layout)
         while len(audio_tracks) < channels:
             audio_tracks.append(ET.SubElement(audio_media, "track"))
             audio_clip_counts.append(0)
@@ -223,11 +246,11 @@ def write_timeline_xml(path, videos, *, excluded_paths=(), name="Chronological f
                 _write_rate(characteristics, rate)
                 _text(characteristics, "width", video.width)
                 _text(characteristics, "height", video.height)
-                if channels:
+                for stream_channels, sample_rate in layout:
                     audio = ET.SubElement(file_media, "audio")
-                    _text(audio, "channelcount", channels)
+                    _text(audio, "channelcount", stream_channels)
                     audio_sample = ET.SubElement(audio, "samplecharacteristics")
-                    _text(audio_sample, "samplerate", video.metadata.get("ffprobe.audio_sample_rate", 48000))
+                    _text(audio_sample, "samplerate", sample_rate)
             if channel:
                 source = ET.SubElement(item, "sourcetrack")
                 _text(source, "mediatype", "audio")
