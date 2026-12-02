@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow rotation metadata in XML export with orientation review notices and portrait sequence dimensions for quarter-turn sources.
+
 - Preserve multiple source audio streams in XML export with linked per-channel tracks and per-stream sample rates.
 
 - Match actual native DLL versions to upstream references, detect historical notice mismatches, collect native source candidates, and record binary input origins without host paths.

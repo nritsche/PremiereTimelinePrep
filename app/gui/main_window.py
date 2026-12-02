@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDateTimeEdit,
                                QTableWidget, QTableWidgetItem, QPlainTextEdit,
                                QVBoxLayout, QWidget, QTabWidget, QScrollArea, QLayout)
 
-from app.core.xml_exporter import timeline_rate_notices, write_timeline_xml
+from app.core.xml_exporter import timeline_export_notices, write_timeline_xml
 from app.core.scanner import DEFAULT_EXTENSIONS
 from app.core.session_report import read_session_report, write_session_report
 from app.core.timestamp_corrector import apply_offset, override_timestamp, set_reference_time
@@ -547,7 +547,7 @@ class MainWindow(QMainWindow):
 
     def _export_xml(self):
         try:
-            notices = timeline_rate_notices(self.videos, self.excluded_paths)
+            notices = timeline_export_notices(self.videos, self.excluded_paths)
         except (ValueError, TypeError) as exc:
             show_warning(self, "Timeline could not be saved for Premiere", str(exc))
             return
